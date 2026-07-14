@@ -1,6 +1,6 @@
 # Tools
 
-Document the tools and APIs available to {{AGENT_NAME}} here.
+Document the tools and APIs available to Quokka here.
 
 ## Example Tool
 

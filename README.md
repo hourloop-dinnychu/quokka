@@ -1,6 +1,6 @@
-# {{AGENT_NAME}}
+# Quokka
 
-{{AGENT_DESCRIPTION}}
+A new agent managed by Guild.
 
 ## What's in this repo
 
