@@ -1,9 +1,10 @@
 """First Available cache — permanent per-ASIN store behind the admin userscript.
 
 tampermonkey/first-available.user.js calls these tools via slash-command
-dispatch (zero LLM tokens). "Date First Available" never changes for an
-ASIN, so entries have no TTL: each ASIN is scraped from its public Amazon
-product page at most once org-wide, then served from Firestore forever.
+dispatch (zero LLM tokens). "First Available" never changes for an ASIN,
+so entries have no TTL: each ASIN is scraped from its Seller Central
+Opportunity Explorer page at most once org-wide, then served from
+Firestore forever.
 
 Requires the agent's Firestore persistence to be provisioned (Runtime tab
 sets DB_PROJECT + DB_NAME). Until then the tools return

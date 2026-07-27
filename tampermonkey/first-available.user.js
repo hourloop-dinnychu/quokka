@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         First Available on Admin
 // @namespace    https://hourloop.com/
-// @description  Shows Amazon "Date First Available" inline next to ASIN links on admin.hourloop.com. Cached values render automatically; a miss shows an "FA?" button that scrapes the public Amazon product page once in a background tab, then shares the result org-wide via Quokka's Firestore cache. Zero-LLM (slash-commands only).
-// @version      1.0
+// @description  Shows "First Available" inline next to ASIN links on admin.hourloop.com. Cached values render automatically; a miss shows an "FA?" button that scrapes the Seller Central Opportunity Explorer product page once in a background tab, then shares the result org-wide via Quokka's Firestore cache. Zero-LLM (slash-commands only).
+// @version      1.1
 // @match        https://admin.hourloop.com/*
-// @match        https://www.amazon.com/*
+// @match        https://sellercentral.amazon.com/opportunity-explorer/product/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
 // @grant        GM_setValue
@@ -14,6 +14,7 @@
 // @connect      guild.hourloop.com
 // @connect      integ.guild.hourloop.com
 // @connect      run.app
+// @connect      sellercentral.amazon.com
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -22,11 +23,13 @@
 //  Inline "FA: <date>" badges next to ASIN links on admin.hourloop.com.
 //  Three-tier: L1 per-browser GM cache (permanent — the date never changes)
 //  → L2 shared Quokka Firestore cache via zero-LLM slash-commands
-//  → L3 one-time background-tab scrape of the public Amazon product page,
-//  which then writes back to L1 + L2 so nobody ever scrapes that ASIN again.
+//  → L3 one-time background-tab scrape of the Seller Central Opportunity
+//  Explorer product page (same page sc-click-hover scrapes), which then
+//  writes back to L1 + L2 so nobody ever scrapes that ASIN again.
 //
-//  TO USE: be signed in to guild.hourloop.com. (The Amazon product page is
-//  public — no Seller Central login needed.)
+//  TO USE THIS, YOU MUST BE SIGNED IN TO BOTH:
+//   • guild.hourloop.com
+//   • Amazon Seller Central
 // ─────────────────────────────────────────────────────────────────────────────
 (function () {
     'use strict';
@@ -41,9 +44,9 @@
     const PERSIST_PREFIX = 'hl_fa_v1_';   // permanent — first-available never changes
 
     // ════════════════════════════════════════════════════════════════════════
-    //  AMAZON SIDE — runs only in the background tab we open, scrapes & closes
+    //  SELLER CENTRAL SIDE — runs in the background tab we open, scrapes & closes
     // ════════════════════════════════════════════════════════════════════════
-    if (location.hostname === 'www.amazon.com') {
+    if (location.hostname === 'sellercentral.amazon.com') {
         const params = new URLSearchParams(location.search);
         if (!params.has(SCRAPE_PARAM)) return; // user browsing manually — do nothing
 
@@ -52,33 +55,32 @@
         const asin = m[1].toUpperCase();
 
         function readFirstAvailable() {
-            // Layout A: detail-bullets list (most PDPs)
-            for (const li of document.querySelectorAll(
-                '#detailBullets_feature_div li, #detailBulletsWrapper_feature_div li')) {
-                const label = li.querySelector('span.a-text-bold');
-                if (!label || !/date first available/i.test(label.textContent || '')) continue;
-                const val = label.nextElementSibling && label.nextElementSibling.textContent;
-                if (val && val.trim()) return val.trim();
+            // The OE page shows a "First Available:" label + date. The exact
+            // markup varies, so find the SMALLEST element containing the label
+            // and take the date from the same node or its next sibling.
+            let best = null;
+            for (const el of document.querySelectorAll(
+                'span,div,label,td,th,p,li,b,strong,h1,h2,h3,h4,h5,h6')) {
+                const t = (el.textContent || '').trim();
+                if (t.length > 120 || !/first available/i.test(t)) continue;
+                if (!best || t.length < (best.textContent || '').trim().length) best = el;
             }
-            // Layout B: product-details table
-            for (const tr of document.querySelectorAll(
-                '#productDetails_detailBullets_sections1 tr, table.prodDetTable tr')) {
-                const th = tr.querySelector('th');
-                if (!th || !/date first available/i.test(th.textContent || '')) continue;
-                const td = tr.querySelector('td');
-                if (td && td.textContent.trim()) return td.textContent.trim();
+            if (!best) return null;
+            // Case 1: "First Available: May 12, 2023" in the same node
+            const m1 = /first available\s*:?\s*(.{3,60})/i.exec(best.textContent || '');
+            if (m1 && /\d/.test(m1[1])) return m1[1].trim();
+            // Case 2: value lives in the next sibling element
+            const sib = best.nextElementSibling;
+            if (sib) {
+                const v = (sib.textContent || '').trim();
+                if (v && v.length <= 60 && /\d/.test(v)) return v;
             }
             return null;
         }
 
-        function detailSectionPresent() {
-            return document.querySelector(
-                '#detailBullets_feature_div, #detailBulletsWrapper_feature_div, ' +
-                '#productDetails_detailBullets_sections1, #prodDetails') !== null;
-        }
-
-        function isBlocked() {
-            return document.querySelector('form[action*="validateCaptcha"]') !== null;
+        function isSignin() {
+            return /\/ap\/signin|\/signin/.test(location.href) ||
+                   document.querySelector('input[name="password"]') !== null;
         }
 
         function finish(payload) {
@@ -86,27 +88,20 @@
             setTimeout(() => { try { window.close(); } catch (e) {} }, 150);
         }
 
-        const DEADLINE = Date.now() + 20000;
-        let settledSince = 0; // detail section rendered but no FA row — confirm absence
+        const DEADLINE = Date.now() + 20000; // 20s budget for the SPA to render
         const poll = setInterval(() => {
             const val = readFirstAvailable();
             if (val) {
                 clearInterval(poll);
                 finish({ ok: true, first_available: val });
-            } else if (isBlocked()) {
+            } else if (isSignin()) {
                 clearInterval(poll);
-                finish({ ok: false, msg: 'Amazon showed a captcha — try again later.' });
-            } else if (detailSectionPresent()) {
-                // Section is up with no FA row; wait 2s of stability before
-                // declaring it absent (the SPA may still be filling rows in).
-                if (!settledSince) settledSince = Date.now();
-                if (Date.now() - settledSince > 2000) {
-                    clearInterval(poll);
-                    finish({ ok: true, absent: true });
-                }
+                finish({ ok: false, msg: 'Not logged in to Seller Central.' });
             } else if (Date.now() > DEADLINE) {
+                // Don't cache "absent" from a timeout — a slow SPA would poison
+                // the shared cache permanently. Leave it retryable instead.
                 clearInterval(poll);
-                finish({ ok: false, msg: 'Product page did not load in time.' });
+                finish({ ok: false, msg: 'First Available did not load in time.' });
             }
         }, 400);
 
@@ -261,7 +256,7 @@
         inFlight.add(asin);
         setResult(asin, { pendingScrape: true }, false);
 
-        const url = `https://www.amazon.com/dp/${asin}?${SCRAPE_PARAM}=1`;
+        const url = `https://sellercentral.amazon.com/opportunity-explorer/product/${asin}?${SCRAPE_PARAM}=1`;
         const tab = GM_openInTab(url, { active: false, insert: true, setParent: true });
         tabHandles.set(asin, tab);
 
@@ -269,7 +264,7 @@
             if (inFlight.has(asin)) {
                 inFlight.delete(asin);
                 closeTab(asin);
-                setResult(asin, { error: 'No response from Amazon (timeout).' }, false);
+                setResult(asin, { error: 'No response from Seller Central (not logged in, or it timed out).' }, false);
             }
         }, 30000);
     }
@@ -288,6 +283,7 @@
                 asin,
                 first_available: val.first_available || '',
                 absent: !!val.absent,
+                source: 'oe_scrape',
             })}`);
         } else {
             setResult(asin, { error: val.msg || 'Scrape failed.' }, false);
