@@ -34,9 +34,11 @@
 (function () {
     'use strict';
 
-    // ── Config — set your agent id (from the Quokka page URL in Guild) ───────
-    const GUILD_BASE      = 'https://guild.hourloop.com'; // integ dev: https://integ.guild.hourloop.com
-    const QUOKKA_AGENT_ID = 'REPLACE_WITH_QUOKKA_AGENT_ID';
+    // ── Config — currently pointed at INTEG for development. When promoting
+    // to prod, switch BOTH lines: base → https://guild.hourloop.com and the
+    // agent id → Quokka's PROD id (integ and prod ids differ).
+    const GUILD_BASE      = 'https://integ.guild.hourloop.com';
+    const QUOKKA_AGENT_ID = 'jH0eKn56mM1kgt0NGRDx';
 
     const MAILBOX      = 'hl_fa_latest';
     const SCRAPE_PARAM = 'hl_fa_scrape';
